@@ -1,5 +1,6 @@
 # GlassDock
 
+![Description](GlassDock-apercu.png)
 A customizable taskbar for Windows 11 inspired by Liquid Glass.
 
 - Drag and drop to rearrange apps or group them into folders.
