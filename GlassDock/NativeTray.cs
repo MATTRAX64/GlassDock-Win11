@@ -61,8 +61,6 @@ internal static partial class NativeTray
     [DllImport("user32.dll", SetLastError = true)]
     private static extern bool GetLayeredWindowAttributes(IntPtr window, out uint key, out byte alpha, out uint flags);
     [DllImport("user32.dll")]
-    private static extern bool IsWindowEnabled(IntPtr window);
-    [DllImport("user32.dll")]
     private static extern bool IsWindow(IntPtr window);
 
     internal static IntPtr OverflowWindow()
@@ -153,12 +151,12 @@ internal static partial class NativeTray
         private readonly byte alpha;
         private bool changed, disposed;
 
-        internal InvisibleTaskbarScope(IntPtr taskbar)
+        internal InvisibleTaskbarScope(IntPtr taskbar, byte opacity = 0)
         {
             window = taskbar;
             Native.GetWindowRect(window, out rect);
             style = GetWindowStyle(window, ExtendedStyle);
-            enabled = IsWindowEnabled(window);
+            enabled = Native.IsWindowEnabled(window);
             visible = Native.IsWindowVisible(window);
             hadLayeredAttributes = GetLayeredWindowAttributes(window, out key, out alpha, out flags);
             try
@@ -171,9 +169,9 @@ internal static partial class NativeTray
                     SetWindowStyle(window,ExtendedStyle,style & ~LayeredStyle);
                 SetWindowStyle(window, ExtendedStyle, style | LayeredStyle);
                 if ((GetWindowStyle(window, ExtendedStyle) & LayeredStyle) == 0 ||
-                    !SetLayeredWindowAttributes(window, 0, 0, AlphaAttribute) ||
+                    !SetLayeredWindowAttributes(window, 0, opacity, AlphaAttribute) ||
                     !GetLayeredWindowAttributes(window, out _, out var hiddenAlpha, out var hiddenFlags) ||
-                    hiddenAlpha != 0 || (hiddenFlags & AlphaAttribute) == 0)
+                    hiddenAlpha != opacity || (hiddenFlags & AlphaAttribute) == 0)
                     throw new InvalidOperationException("Windows a refusé l'ouverture invisible de la zone de notification.");
                 transparentTaskbar = window;
                 Interlocked.Exchange(ref taskbarTransparent, 1);

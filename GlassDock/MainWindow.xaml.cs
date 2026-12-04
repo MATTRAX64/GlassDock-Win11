@@ -1,4 +1,3 @@
-using System.Diagnostics;
 using System.IO;
 using System.Runtime.InteropServices;
 using System.Text.Json;
@@ -13,7 +12,7 @@ public partial class MainWindow : Window
  List<DockItem> items = new();
  Native.RECT originalArea; bool replacing; uint originalTaskbarState;bool closeAfterNativeTray;
  readonly MenuItem ReplaceToggle=new() {IsCheckable=true};
- void OpenTaskManager(object sender,RoutedEventArgs e)=>Process.Start(new ProcessStartInfo("taskmgr.exe") {UseShellExecute=true});
+ async void OpenTaskManager(object sender,RoutedEventArgs e)=>await LaunchThroughShellAsync("taskmgr.exe");
  public MainWindow() {
   InitializeComponent();
   StartButton.Focusable=false;
@@ -23,7 +22,7 @@ public partial class MainWindow : Window
   if(items.Count == 0) items = [new() {Name="Explorateur",Path="explorer.exe"},new() {Name="Bloc-notes",Path="notepad.exe"},new() {Name="Applications",Children=new()}];
   Loaded += (_,_) => { InitializeFeatures(); PositionDock(); VerifyStartupIcons(); UpdateClock(); InitializeTrayCache(); };
   var clock = new System.Windows.Threading.DispatcherTimer {Interval=TimeSpan.FromSeconds(1)};
-  clock.Tick += (_,_) => { DockRecovery.Pulse(); CheckDockBounds(); UpdateClock(); PollWindows(); }; clock.Start();
+  clock.Tick += (_,_) => { DockRecovery.Pulse(); RefreshConsentProcesses(); CheckDockBounds(); UpdateClock(); PollWindows(); }; clock.Start();
   Closed += (_,_) => { CloseHiddenTrayPopup(); NativeTray.ReleaseOverflowConcealment(); Restore(); clock.Stop(); settingsWindow?.Close(); folderWindow?.Close(); SystemEvents.DisplaySettingsChanged-=DisplayChanged;Application.Current.Shutdown(); };
   SystemEvents.DisplaySettingsChanged += DisplayChanged;
   Closing+=(_,e)=>{if(nativeTrayAccessInProgress){e.Cancel=true;closeAfterNativeTray=true;return;}SaveStateOnExit();};
@@ -132,7 +131,12 @@ public partial class MainWindow : Window
  void OpenFolder(DockItem folder, Button anchor) {
   OpenFolderGrid(folder,anchor);
  }
- void Launch(DockItem item) {try {var path=RefreshPinnedTarget(item);if(ActivateExisting(item))return;Process.Start(new ProcessStartInfo(path){UseShellExecute=true});}catch(Exception ex){MessageBox.Show(this,ex.Message,"Impossible d’ouvrir l’application");} }
+ async void Launch(DockItem item) {
+  try {
+   var path=RefreshPinnedTarget(item);
+   if(!ActivateExisting(item))await LaunchThroughShellAsync(path);
+  }catch(Exception error){MessageBox.Show(this,error.Message,"Impossible d’ouvrir l’application");}
+ }
  void PickApp(List<DockItem> destination) {var dialog=new OpenFileDialog {Title="Choisir une application ou un raccourci",Filter="Applications et raccourcis|*.exe;*.lnk;*.url|Tous les fichiers|*.*",Multiselect=true,InitialDirectory=Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory)};if(dialog.ShowDialog(this)==true){foreach(var path in dialog.FileNames)destination.Add(new DockItem {Name=System.IO.Path.GetFileNameWithoutExtension(path),Path=path});Save();} }
  void AddApp(object sender,RoutedEventArgs e)=>PickApp(items);
  void AddFolder(object sender,RoutedEventArgs e) {var name=AskName("Nouveau dossier");if(name is not null){items.Add(new DockItem {Name=name,Children=new()});Save();} }
@@ -146,7 +150,7 @@ public partial class MainWindow : Window
   if(nativeTrayAccessInProgress) {var requested=ReplaceToggle.IsChecked;pendingTaskbarUpdate=()=>{ReplaceToggle.IsChecked=requested;Toggle(sender,e);};return;}
   if(ReplaceToggle.IsChecked && !replacing) {
    Native.SystemParametersInfo(48,0,ref originalArea,0);
-   var appbar=new Native.APPBARDATA {size=(uint)Marshal.SizeOf<Native.APPBARDATA>()};originalTaskbarState=(uint)Native.SHAppBarMessage(4,ref appbar).ToUInt64();
+   originalTaskbarState=Native.GetTaskbarState();
    Native.EnumWindows((handle,_)=>{
     if(IsTaskbar(handle)&&Native.GetWindowRect(handle,out var rect))taskbarRects.TryAdd(handle,rect);
     return true;
@@ -154,7 +158,7 @@ public partial class MainWindow : Window
    DockRecovery.CaptureShell(originalTaskbarState,originalArea,taskbarRects);
    // Prepare Explorer's UIA peers once, before switching to the replacement.
    // Keeping these peers avoids toggling AppBar state when opening a flyout.
-   appbar.parameter=(IntPtr)(originalTaskbarState&~1u);Native.SHAppBarMessage(10,ref appbar);
+   Native.SetTaskbarState(originalTaskbarState&~1u);
    Native.EnableWindow(Native.FindWindow("Shell_TrayWnd",null),true);
    Native.ShowWindow(Native.FindWindow("Shell_TrayWnd",null),4);
    await System.Threading.Tasks.Task.Delay(180);
@@ -163,7 +167,7 @@ public partial class MainWindow : Window
     await System.Threading.Tasks.Task.Delay(120);
     NativeTray.CacheChevron(Native.FindWindow("Shell_TrayWnd",null));
    }
-   appbar.parameter=(IntPtr)(originalTaskbarState|1);Native.SHAppBarMessage(10,ref appbar);
+   Native.SetTaskbarState(originalTaskbarState|1u);
    replacing=true; SuppressTaskbar();
    // Explorer recalculates its AppBar asynchronously after being hidden.
    await System.Threading.Tasks.Task.Delay(180);
@@ -177,13 +181,13 @@ public partial class MainWindow : Window
   if(replacing) {preferences.ShowDock=true;Show();SavePreferences();}
  }
  double DpiScale()=>System.Windows.Media.VisualTreeHelper.GetDpi(this).DpiScaleX;
- void SetTaskbars(bool visible) {Native.EnumWindows((handle,_)=>{var name=new System.Text.StringBuilder(256);Native.GetClassName(handle,name,256);if(name.ToString() is "Shell_TrayWnd" or "Shell_SecondaryTrayWnd")Native.ShowWindow(handle,visible?5:0);return true;},IntPtr.Zero);}
+ void ShowWindowsTaskbars() {Native.EnumWindows((handle,_)=>{if(IsTaskbar(handle)){Native.EnableWindow(handle,true);Native.ShowWindow(handle,8);}return true;},IntPtr.Zero);}
  void RefreshMaximized() {
   Native.EnumWindows((handle,_)=>{if(Native.IsZoomed(handle) && Native.IsWindowVisible(handle) && Native.MonitorFromWindow(handle,2)==Native.MonitorFromWindow(new System.Windows.Interop.WindowInteropHelper(this).Handle,2)) {Native.ShowWindowAsync(handle,9);Native.ShowWindowAsync(handle,3);}return true;},IntPtr.Zero);
  }
  Native.MONITORINFO CurrentMonitorInfo() {var info=new Native.MONITORINFO {size=(uint)Marshal.SizeOf<Native.MONITORINFO>()};Native.GetMonitorInfo(Native.MonitorFromWindow(new System.Windows.Interop.WindowInteropHelper(this).Handle,2),ref info);return info;}
  Native.RECT ScreenBounds()=>CurrentMonitorInfo().monitor;
- void Restore() {if(nativeTrayAccessInProgress){pendingTaskbarUpdate=Restore;return;}CloseHiddenTrayPopup();if(!replacing)return;NativeTray.ReleaseCalendarAccess();NativeTray.ReleaseQuickSettingsAccess();replacing=false;var appbar=new Native.APPBARDATA {size=(uint)Marshal.SizeOf<Native.APPBARDATA>(),parameter=(IntPtr)originalTaskbarState};Native.SHAppBarMessage(10,ref appbar);RestoreTaskbar();SetTaskbars(true);Native.SystemParametersInfo(47,0,ref originalArea,2);DockRecovery.ClearShellSnapshot();RefreshMaximized();}
+ void Restore() {if(nativeTrayAccessInProgress){pendingTaskbarUpdate=Restore;return;}CloseHiddenTrayPopup();if(!replacing)return;NativeTray.ReleaseCalendarAccess();NativeTray.ReleaseQuickSettingsAccess();replacing=false;Native.SetTaskbarState(originalTaskbarState);RestoreTaskbar();ShowWindowsTaskbars();Native.SystemParametersInfo(47,0,ref originalArea,2);DockRecovery.ClearShellSnapshot();RefreshMaximized();}
  void CloseDock(object sender,RoutedEventArgs e) => Close();
 }
 internal static partial class Native {
@@ -198,6 +202,8 @@ internal static partial class Native {
  [DllImport("user32.dll",CharSet=CharSet.Unicode)] public static extern bool GetMonitorInfo(IntPtr monitor,ref MONITORINFO info);
  [DllImport("shell32.dll")] public static extern UIntPtr SHAppBarMessage(uint message,ref APPBARDATA data);
  [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr handle);
+ [DllImport("user32.dll")] public static extern IntPtr GetLastActivePopup(IntPtr handle);
+ [DllImport("user32.dll")] public static extern bool IsWindowEnabled(IntPtr handle);
  [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr handle,out uint processId);
  [DllImport("user32.dll",CharSet=CharSet.Unicode)] public static extern int GetWindowText(IntPtr handle,System.Text.StringBuilder text,int max);
  [DllImport("user32.dll")] public static extern IntPtr GetWindow(IntPtr handle,uint command);

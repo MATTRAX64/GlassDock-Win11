@@ -37,6 +37,7 @@ public partial class MainWindow {
   UpdateHiddenTrayArrow();
   if(replacing)SuppressTaskbar();
   if(!IsVisible||!IsLoaded)return;
+  if(consentProcesses.Count>0){fullScreenSuppressed=false;EnsureDockTopmost();AnimateDock(false);return;}
   if(hiddenTrayPopup?.IsOpen==true){fullScreenSuppressed=false;AnimateDock(false);return;}
   fullScreenSuppressed=replacing&&ForegroundIsFullscreen()&&DateTime.UtcNow>=windowsKeyRevealUntil;
   if(fullScreenSuppressed){CloseWindowPreview();AnimateDock(true);return;}

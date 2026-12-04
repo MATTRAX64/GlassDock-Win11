@@ -96,7 +96,9 @@ public partial class MainWindow {
 
  List<RunningApp> PreviewWindowsFor(DockItem item,Button? anchor=null) {
   var windows=FindWindows();
-  if(anchor?.Tag is RunningApp runningApp)return windows.Where(x=>string.Equals(x.Path,runningApp.Path,StringComparison.OrdinalIgnoreCase)).ToList();
+  if(anchor?.Tag is RunningApp runningApp)return windows.Where(x=>runningApp.Path.Length==0
+   ?x.Handle==runningApp.Handle
+   :string.Equals(x.Path,runningApp.Path,StringComparison.OrdinalIgnoreCase)).ToList();
   var leaves=AllItems(new[]{item}).Where(x=>x.Children is null).ToList();
   return windows.Where(app=>leaves.Any(leaf=> {
    var target=ResolvePath(leaf.Path);

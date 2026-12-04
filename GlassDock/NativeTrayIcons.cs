@@ -70,24 +70,87 @@ internal static partial class NativeTray
                 if (point is null && attempt < 2) await Task.Delay(35);
             }
             if (point is not { } position || !IsOverflowVisible() || OverflowWindow() != window) return false;
-            var click = new Native.POINT { X = (int)Math.Round(position.X), Y = (int)Math.Round(position.Y) };
-            if (GetAncestor(WindowFromPoint(click), 2) != window) return false;
-            if (!Native.GetCursorPos(out var previous) || !SetCursorPos(click.X, click.Y)) return false;
-            try
-            {
-                MouseEvent(contextMenu ? 0x0008u : 0x0002u, 0, 0, 0, UIntPtr.Zero);
-                MouseEvent(contextMenu ? 0x0010u : 0x0004u, 0, 0, 0, UIntPtr.Zero);
-                await Task.Delay(45);
-            }
-            finally
-            {
-                if (Native.GetCursorPos(out var current) && current.X == click.X && current.Y == click.Y)
-                    SetCursorPos(previous.X, previous.Y);
-            }
-            return true;
+            return await ClickNativePointAsync(window, position, contextMenu);
         }
         catch (Exception error) when (error is ElementNotAvailableException or TimeoutException) { return false; }
     }
+
+    private static async Task<bool> ClickNativePointAsync(IntPtr window, Point position, bool contextMenu = false)
+    {
+        var click = new Native.POINT { X = (int)Math.Round(position.X), Y = (int)Math.Round(position.Y) };
+        if (GetAncestor(WindowFromPoint(click), 2) != window) return false;
+        if (!Native.GetCursorPos(out var previous) || !SetCursorPos(click.X, click.Y)) return false;
+        try
+        {
+            MouseEvent(contextMenu ? 0x0008u : 0x0002u, 0, 0, 0, UIntPtr.Zero);
+            MouseEvent(contextMenu ? 0x0010u : 0x0004u, 0, 0, 0, UIntPtr.Zero);
+            await Task.Delay(45);
+        }
+        finally
+        {
+            if (Native.GetCursorPos(out var current) && current.X == click.X && current.Y == click.Y)
+                SetCursorPos(previous.X, previous.Y);
+        }
+        return true;
+    }
+
+    internal static async Task<bool> ActivateTaskbarWindowAsync(IntPtr target, string title, bool taskbarReplaced)
+    {
+        var taskbar = Native.FindWindow("Shell_TrayWnd", null);
+        if (taskbar == IntPtr.Zero) return false;
+        var state = taskbarReplaced ? Native.GetTaskbarState() : 0;
+        var suspendAutoHide = (state & 1u) != 0;
+        try
+        {
+            // Windows 11 task buttons expose bounds but no Invoke pattern.
+            // Keep the taskbar almost transparent so its button remains hit-testable.
+            using var scope = taskbarReplaced ? new InvisibleTaskbarScope(taskbar, opacity: 1) : null;
+            // In auto-hide mode Explorer may leave the task-list peers unbuilt.
+            if (suspendAutoHide) Native.SetTaskbarState(state & ~1u);
+            var point = await Task.Run(() => FindTaskbarButton(taskbar, title)).WaitAsync(TimeSpan.FromSeconds(2));
+            if (point is not { } position || !IsWindow(target)) return false;
+            var currentTitle = new System.Text.StringBuilder(512);
+            Native.GetWindowText(target, currentTitle, currentTitle.Capacity);
+            if (!string.Equals(title, currentTitle.ToString(), StringComparison.Ordinal)) return false;
+            if (taskbarReplaced) Native.SetWindowPos(taskbar, new IntPtr(-1), 0, 0, 0, 0, 0x13);
+            return await ClickNativePointAsync(taskbar, position);
+        }
+        catch (Exception error) when (error is ElementNotAvailableException or InvalidOperationException or TimeoutException or COMException)
+        {
+            return false;
+        }
+        finally
+        {
+            if (suspendAutoHide) Native.SetTaskbarState(state);
+        }
+    }
+
+    private static Point? FindTaskbarButton(IntPtr taskbar, string title)
+    {
+        var condition = new PropertyCondition(AutomationElement.ClassNameProperty, "Taskbar.TaskListButtonAutomationPeer");
+        var fileLabel = title.EndsWith(".exe", StringComparison.OrdinalIgnoreCase) ? title[..^4] : title;
+        for (var attempt = 0; attempt < 12; attempt++)
+        {
+            var root = AutomationElement.FromHandle(taskbar);
+            var matches = root.FindAll(TreeScope.Descendants, condition).Cast<AutomationElement>()
+                .Where(button => MatchesTaskbarLabel(button.Current.Name, title) ||
+                                 MatchesTaskbarLabel(button.Current.Name, fileLabel))
+                .Take(2).ToArray();
+            if (matches.Length > 1) return null;
+            if (matches.Length == 1)
+            {
+                var bounds = matches[0].Current.BoundingRectangle;
+                if (!bounds.IsEmpty && bounds.Width > 0 && bounds.Height > 0)
+                    return new Point(bounds.Left + bounds.Width / 2, bounds.Top + bounds.Height / 2);
+            }
+            System.Threading.Thread.Sleep(60);
+        }
+        return null;
+    }
+
+    private static bool MatchesTaskbarLabel(string label, string title) =>
+        string.Equals(label, title, StringComparison.OrdinalIgnoreCase) ||
+        label.StartsWith(title + " - ", StringComparison.OrdinalIgnoreCase);
 
     private static OverflowPixels? CaptureOverflow(IntPtr window)
     {

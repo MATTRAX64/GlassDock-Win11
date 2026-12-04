@@ -87,7 +87,29 @@ public partial class MainWindow {
  }
  void PollWindows() {if(!IsLoaded||dragging)return;if(Environment.TickCount64>=nextPinnedRefresh && folderWindow?.IsVisible!=true)RefreshPinnedTargets();var next=FindWindows();var signature=string.Join("|",next.Select(x=>$"{x.Handle}:{x.Name}:{x.Path}"));if(signature==runningSignature){UpdateAppIndicators();return;}runningSignature=signature;running=next;Render();}
  bool ActivateExisting(DockItem item) {var path=ResolvePath(item.Path);var match=FindWindows().FirstOrDefault(x=>string.Equals(x.Path,path,StringComparison.OrdinalIgnoreCase)||string.Equals(System.IO.Path.GetFileName(x.Path),path,StringComparison.OrdinalIgnoreCase)||MatchesApp(item,x));if(match is null)return false;Activate(match.Handle);return true;}
- void Activate(IntPtr handle) {if(Native.IsIconic(handle))Native.ShowWindowAsync(handle,9);Native.SetForegroundWindow(handle);}
+ async void Activate(IntPtr handle) {
+  if(!PreviewNative.IsWindow(handle))return;
+  RefreshConsentProcesses();
+  if(await ActivateConsentWindowAsync(handle)||!PreviewNative.IsWindow(handle))return;
+  if(Native.IsIconic(handle)) {
+   var previousForeground=Native.GetForegroundWindow();
+   Native.ShowWindowAsync(handle,9);
+   // The other application's thread performs the restore. Let it finish before focusing its dialog.
+   for(var attempt=0;attempt<10&&Native.IsIconic(handle);attempt++)await Task.Delay(25);
+   var foreground=Native.GetForegroundWindow();
+   if(foreground!=previousForeground&&foreground!=handle)return;
+   if(!PreviewNative.IsWindow(handle))return;
+  }
+  if(!Native.IsWindowEnabled(handle)) {
+   const uint enabledPopup=6;
+   var popup=Native.GetLastActivePopup(handle);
+   if(!IsActivatablePopup(handle,popup))popup=Native.GetWindow(handle,enabledPopup);
+   if(IsActivatablePopup(handle,popup))handle=popup;
+  }
+  Native.SetForegroundWindow(handle);
+ }
+ static bool IsActivatablePopup(IntPtr owner,IntPtr popup) =>
+  popup!=IntPtr.Zero&&popup!=owner&&Native.IsWindowVisible(popup)&&Native.IsWindowEnabled(popup)&&!IsCloaked(popup);
  object WindowIcon(RunningApp app) {
   Native.SendMessageTimeout(app.Handle,0x7F,(IntPtr)2,IntPtr.Zero,2,35,out var icon);
   if(icon==IntPtr.Zero)Native.SendMessageTimeout(app.Handle,0x7F,(IntPtr)1,IntPtr.Zero,2,35,out icon);
@@ -101,6 +123,7 @@ public partial class MainWindow {
   var pinned=AllItems(items).Where(x=>x.Children is null).Select(x=>ResolvePath(x.Path)).ToHashSet(StringComparer.OrdinalIgnoreCase);
   foreach(var app in running.Where(x=>!pinned.Contains(x.Path)&&!AllItems(items).Any(item=>MatchesApp(item,x))).GroupBy(x=>x.Path.Length==0?$"hwnd:{x.Handle}":x.Path,StringComparer.OrdinalIgnoreCase).Select(x=>x.First())) {
    var button=new Button {Tag=app,Content=AppIconContent(WindowIcon(app)),ToolTip=app.Name,Width=46,Height=46,Padding=new Thickness(3)};button.Click+=(_,_)=>Activate(app.Handle);
+   System.Windows.Automation.AutomationProperties.SetName(button,app.Name);
    var item=new DockItem {Name=app.Path.Length==0?app.Name:AppDisplayName(app.Path),Path=app.Path};
    WireDrag(button,item);
    button.ContextMenu=BuildAppMenu(item,app);ItemsPanel.Children.Add(button);
